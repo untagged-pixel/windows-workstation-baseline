@@ -1,0 +1,6 @@
+# OS junk
+Thumbs.db
+Desktop.ini
+
+# Transient logs
+*.log
