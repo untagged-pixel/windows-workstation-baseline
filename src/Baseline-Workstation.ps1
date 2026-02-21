@@ -79,7 +79,7 @@ function Set-DefaultStringValue($HivePath, $Value) {
   Ensure-Path $HivePath
 
   if ($HivePath -notlike "HKCU:*") {
-    throw "Set-DefaultStringValue currently supports HKCU only. Got: $HivePath"
+    throw "Set-DefaultStringValue supports HKCU only. Got: $HivePath"
   }
 
   $subPath = $HivePath -replace '^HKCU:\\', ''
@@ -95,7 +95,7 @@ function Set-DefaultStringValue($HivePath, $Value) {
 
 function Remove-DefaultStringValue($HivePath) {
   if ($HivePath -notlike "HKCU:*") {
-    throw "Remove-DefaultStringValue currently supports HKCU only. Got: $HivePath"
+    throw "Remove-DefaultStringValue supports HKCU only. Got: $HivePath"
   }
 
   $subPath = $HivePath -replace '^HKCU:\\', ''
@@ -103,7 +103,6 @@ function Remove-DefaultStringValue($HivePath) {
   if (-not $key) { return }
 
   try {
-    # DeleteValue throws if missing unless you pass $false.
     $key.DeleteValue("", $false)
   } finally {
     $key.Close()
@@ -203,7 +202,8 @@ function Apply-Baseline {
   }
 
   foreach ($it in $Items) {
-    if ($it.RequiresAdmin -and -not $isAdmin) {
+    $requiresAdmin = [bool]($it.ContainsKey('RequiresAdmin') -and $it['RequiresAdmin'])
+    if ($requiresAdmin -and -not $isAdmin) {
       $state.Items += [ordered]@{
         Id=$it.Id; Path=$it.Path; Name=$it.Name; Skipped=$true; Reason="Requires admin"
       }
