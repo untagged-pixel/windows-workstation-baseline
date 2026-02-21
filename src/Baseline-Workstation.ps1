@@ -1,5 +1,4 @@
-```powershell
-<# 
+<#
 Baseline-Workstation.ps1
 Applies a small, low-blast-radius Windows baseline (mostly HKCU + one HKLM policy).
 Run in elevated PowerShell for the HKLM policy. Everything else works non-elevated.
@@ -65,15 +64,50 @@ function Set-Dword($HivePath, $Name, $Value) {
   return $existing
 }
 
-function Set-StringDefaultValue($HivePath, $DefaultValue) {
-  Ensure-Path $HivePath
-  $existing = $null
+function Get-DefaultStringValue($HivePath) {
   try {
-    $existing = (Get-Item -Path $HivePath -ErrorAction Stop).GetValue("")
-  } catch { $existing = $null }
-  # Set default value (REG_SZ) to specified string (often empty string)
-  Set-ItemProperty -Path $HivePath -Name "(default)" -Value $DefaultValue -Force | Out-Null
-  return $existing
+    return (Get-Item -Path $HivePath -ErrorAction Stop).GetValue("")
+  } catch {
+    return $null
+  }
+}
+
+function Set-DefaultStringValue($HivePath, $Value) {
+  # In the registry, the unnamed "(Default)" value is addressed with an empty string ("").
+  # Set-ItemProperty -Name "(default)" creates a literal value named "(default)" and does NOT
+  # update the true default value. Use the RegistryKey API to set the empty-name value.
+  Ensure-Path $HivePath
+
+  if ($HivePath -notlike "HKCU:*") {
+    throw "Set-DefaultStringValue currently supports HKCU only. Got: $HivePath"
+  }
+
+  $subPath = $HivePath -replace '^HKCU:\\', ''
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($subPath)
+  if (-not $key) { throw "Unable to open or create key: HKCU:\$subPath" }
+
+  try {
+    $key.SetValue("", $Value, [Microsoft.Win32.RegistryValueKind]::String)
+  } finally {
+    $key.Close()
+  }
+}
+
+function Remove-DefaultStringValue($HivePath) {
+  if ($HivePath -notlike "HKCU:*") {
+    throw "Remove-DefaultStringValue currently supports HKCU only. Got: $HivePath"
+  }
+
+  $subPath = $HivePath -replace '^HKCU:\\', ''
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($subPath, $true)
+  if (-not $key) { return }
+
+  try {
+    # DeleteValue throws if missing unless you pass $false.
+    $key.DeleteValue("", $false)
+  } finally {
+    $key.Close()
+  }
 }
 
 function Remove-Value($HivePath, $Name) {
@@ -180,7 +214,8 @@ function Apply-Baseline {
     if ($it.Type -eq "DWord") {
       $prev = Set-Dword $it.Path $it.Name $it.Value
     } elseif ($it.Type -eq "DefaultString") {
-      $prev = Set-StringDefaultValue $it.Path $it.Value
+      $prev = Get-DefaultStringValue $it.Path
+      Set-DefaultStringValue $it.Path $it.Value
     } else {
       throw "Unknown item type: $($it.Type)"
     }
@@ -221,9 +256,11 @@ function Rollback-Baseline {
         New-ItemProperty -Path $path -Name $name -Value ([int]$prev) -PropertyType DWord -Force | Out-Null
       }
     } elseif ($entry.Type -eq "DefaultString") {
-      if ($null -eq $prev) { $prev = "" }
-      Ensure-Path $path
-      Set-ItemProperty -Path $path -Name "(default)" -Value $prev -Force | Out-Null
+      if ($null -eq $prev) {
+        Remove-DefaultStringValue $path
+      } else {
+        Set-DefaultStringValue $path ([string]$prev)
+      }
     }
 
     Remove-KeyIfEmpty $path
@@ -238,8 +275,7 @@ function Show-Status {
       $cur = Get-Value $it.Path $it.Name
       "{0,-28}  {1}" -f $it.Id, ($(if ($null -eq $cur) {"<missing>"} else {$cur}))
     } elseif ($it.Type -eq "DefaultString") {
-      $cur = $null
-      try { $cur = (Get-Item -Path $it.Path -ErrorAction Stop).GetValue("") } catch { $cur = $null }
+      $cur = Get-DefaultStringValue $it.Path
       "{0,-28}  {1}" -f $it.Id, ($(if ($null -eq $cur) {"<missing>"} else {('"'+$cur+'"')}))
     }
   }
@@ -249,11 +285,8 @@ if (-not ($Apply -or $Rollback -or $Status)) {
   throw "Pick one: -Apply, -Rollback, or -Status"
 }
 
-if ($Apply)   { Apply-Baseline }
-if ($Rollback){ Rollback-Baseline }
-if ($Status)  { Show-Status }
+if ($Apply)    { Apply-Baseline }
+if ($Rollback) { Rollback-Baseline }
+if ($Status)   { Show-Status }
 
 if ($RestartExplorer) { Restart-Explorer; "Explorer restarted." }
-```
-
-If you want it tighter, delete the rollback/state logic and keep only the `reg add` equivalents. This version is reusable and reversible.
