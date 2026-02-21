@@ -73,9 +73,7 @@ function Get-DefaultStringValue($HivePath) {
 }
 
 function Set-DefaultStringValue($HivePath, $Value) {
-  # In the registry, the unnamed "(Default)" value is addressed with an empty string ("").
-  # Set-ItemProperty -Name "(default)" creates a literal value named "(default)" and does NOT
-  # update the true default value. Use the RegistryKey API to set the empty-name value.
+  # Registry unnamed "(Default)" value uses empty string name: ""
   Ensure-Path $HivePath
 
   if ($HivePath -notlike "HKCU:*") {
@@ -124,7 +122,7 @@ function Remove-KeyIfEmpty($HivePath) {
   } catch {}
 }
 
-# Baseline items (small set, common, low risk)
+# Baseline items
 $Items = @(
   @{
     Id="ShowFileExtensions"
@@ -168,7 +166,6 @@ $Items = @(
     Type="DWord"
     Value=0
   },
-  # One HKLM policy. Requires elevation.
   @{
     Id="DisableConsumerFeatures"
     Path="HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
@@ -177,7 +174,6 @@ $Items = @(
     Value=1
     RequiresAdmin=$true
   },
-  # Optional Win11 classic context menu
   @{
     Id="Win11ClassicContextMenu"
     Path="HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32"
@@ -210,18 +206,25 @@ function Apply-Baseline {
       continue
     }
 
-    $prev = $null
-    if ($it.Type -eq "DWord") {
-      $prev = Set-Dword $it.Path $it.Name $it.Value
-    } elseif ($it.Type -eq "DefaultString") {
-      $prev = Get-DefaultStringValue $it.Path
-      Set-DefaultStringValue $it.Path $it.Value
-    } else {
-      throw "Unknown item type: $($it.Type)"
-    }
+    try {
+      $prev = $null
+      if ($it.Type -eq "DWord") {
+        $prev = Set-Dword $it.Path $it.Name $it.Value
+      } elseif ($it.Type -eq "DefaultString") {
+        $prev = Get-DefaultStringValue $it.Path
+        Set-DefaultStringValue $it.Path $it.Value
+      } else {
+        throw "Unknown item type: $($it.Type)"
+      }
 
-    $state.Items += [ordered]@{
-      Id=$it.Id; Path=$it.Path; Name=$it.Name; Type=$it.Type; Value=$it.Value; Previous=$prev; Skipped=$false
+      $state.Items += [ordered]@{
+        Id=$it.Id; Path=$it.Path; Name=$it.Name; Type=$it.Type; Value=$it.Value; Previous=$prev; Skipped=$false
+      }
+    } catch {
+      $state.Items += [ordered]@{
+        Id=$it.Id; Path=$it.Path; Name=$it.Name; Skipped=$true; Reason=$_.Exception.Message
+      }
+      continue
     }
   }
 
@@ -248,22 +251,26 @@ function Rollback-Baseline {
       continue
     }
 
-    if ($entry.Type -eq "DWord") {
-      if ($null -eq $prev) {
-        Remove-Value $path $name
-      } else {
-        Ensure-Path $path
-        New-ItemProperty -Path $path -Name $name -Value ([int]$prev) -PropertyType DWord -Force | Out-Null
+    try {
+      if ($entry.Type -eq "DWord") {
+        if ($null -eq $prev) {
+          Remove-Value $path $name
+        } else {
+          Ensure-Path $path
+          New-ItemProperty -Path $path -Name $name -Value ([int]$prev) -PropertyType DWord -Force | Out-Null
+        }
+      } elseif ($entry.Type -eq "DefaultString") {
+        if ($null -eq $prev) {
+          Remove-DefaultStringValue $path
+        } else {
+          Set-DefaultStringValue $path ([string]$prev)
+        }
       }
-    } elseif ($entry.Type -eq "DefaultString") {
-      if ($null -eq $prev) {
-        Remove-DefaultStringValue $path
-      } else {
-        Set-DefaultStringValue $path ([string]$prev)
-      }
+      Remove-KeyIfEmpty $path
+    } catch {
+      "Rollback failed for $($entry.Id): $($_.Exception.Message)"
+      continue
     }
-
-    Remove-KeyIfEmpty $path
   }
 
   "Rollback complete. (State file retained: $StateFile)"
